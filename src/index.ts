@@ -1,4 +1,5 @@
-import express from 'express';
+import "dotenv/config";
+import express from "express";
 import fileUpload from 'express-fileupload';
 import { AccessToken, ItemTrack } from './types';
 import cors from 'cors';
@@ -20,6 +21,28 @@ app.use(cors({
     origin: "https://music-tag.netlify.app"
 }));
 
+const getSpotifyToken = async (): Promise<AccessToken> => {
+    const { data } = await axios.post('https://accounts.spotify.com/api/token', {
+        grant_type: 'client_credentials',
+        client_id: process.env.SPOTIFY_CLIENT_ID,
+        client_secret: process.env.SPOTIFY_CLIENT_SECRET,
+    }, {
+        headers: {
+            'Content-Type': 'application/x-www-form-urlencoded'
+        }
+    });
+    return data as AccessToken;
+};
+
+// Devuelve un token temporal (1 h) para que el frontend busque en Spotify sin conocer el secreto.
+app.get('/token', async (_, res) => {
+    try {
+        res.json(await getSpotifyToken());
+    } catch (error) {
+        res.status(500).json('No se pudo obtener el token de Spotify');
+    }
+});
+
 app.get('/test', (_, res) => {
     res.send('App running')
 });
@@ -40,17 +63,7 @@ app.post('/file', async (req, res) => {
                 if (err) {
                     res.json(`No se pudo subir el archivo, ${err}`);
                 } else {
-                    axios.post('https://accounts.spotify.com/api/token', {
-                        grant_type: "client_credentials",
-                        client_id: "0f77648b9a024841b07f1e2e33fb626b",
-                        client_secret: "2db664c593d94af9a232b43d9b1c94f7",
-                    }, {
-                        headers: {
-                            "Content-Type": "application/x-www-form-urlencoded"
-                        }
-                    }).then(async (response) => {
-                        const token = response.data as AccessToken;
-
+                    getSpotifyToken().then(async (token) => {
                         await axios.get(`https://api.spotify.com/v1/tracks/${track}`, {
                             headers: {
                                 Authorization: `${token.token_type} ${token.access_token}`
