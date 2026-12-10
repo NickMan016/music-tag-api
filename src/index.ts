@@ -6,7 +6,22 @@ import cors from 'cors';
 import axios from 'axios';
 import fs from 'fs-extra';
 import { v4 as uuidv4 } from 'uuid';
+import path from 'path';
 const NodeID3tag = require('node-id3tag');
+
+const UPLOADS_DIR = path.join(__dirname, '..', 'uploads');
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EXTENSION_REGEX = /^[a-z0-9]{1,10}$/i;
+
+// Ruta del archivo subido a partir de su ID y su nombre original, o undefined si alguno
+// no es válido. Así nadie puede usar el ID o el nombre para salirse de uploads/.
+const uploadPath = (id: string, fileName: string): string | undefined => {
+    const extension = path.extname(fileName).slice(1);
+    if (!UUID_REGEX.test(id) || !EXTENSION_REGEX.test(extension)) {
+        return undefined;
+    }
+    return path.join(UPLOADS_DIR, `${id}.${extension}`);
+};
 
 
 // import MP3Tag from 'mp3tag.js';
@@ -62,10 +77,13 @@ app.post('/file', async (req, res) => {
 
         const file: any = req.files.file;
 
-        if (file.mimetype === 'audio/mpeg' || file.mimetype === 'audio/mp4' || file.mimetype === 'audio/wave') {
-            const claveFile = uuidv4();
-            await fs.ensureDir(`${__dirname}/../uploads/`);
-            await file.mv(`${__dirname}/../uploads/${claveFile}.${file.name.split('.')[1]}`, (err: any) => {
+        const claveFile = uuidv4();
+        const filePath = uploadPath(claveFile, file.name);
+
+        if (filePath !== undefined && (file.mimetype === 'audio/mpeg' || file.mimetype === 'audio/mp4' || file.mimetype === 'audio/wave')) {
+            const coverPath = path.join(UPLOADS_DIR, `${claveFile}.jpg`);
+            await fs.ensureDir(UPLOADS_DIR);
+            await file.mv(filePath, (err: any) => {
                 if (err) {
                     res.json(`No se pudo subir el archivo, ${err}`);
                 } else {
@@ -82,7 +100,7 @@ app.post('/file', async (req, res) => {
                                 responseEncoding: "base64",
                             })
                                 .then(response => {
-                                    fs.writeFileSync(`${__dirname}/../uploads/${claveFile}.jpg`, response.data, { encoding: "base64" });
+                                    fs.writeFileSync(coverPath, response.data, { encoding: "base64" });
 
                                     let artists = '';
                                     for (let index = 0; index < track.artists.length; index++) {
@@ -97,11 +115,11 @@ app.post('/file', async (req, res) => {
                                         title: track.name,
                                         artist: artists,
                                         album: track.album.name,
-                                        APIC: `${__dirname}/../uploads/${claveFile}.jpg`,
+                                        APIC: coverPath,
                                     }
                                     NodeID3tag.create(tags);
         
-                                    NodeID3tag.write(tags, `${__dirname}/../uploads/${claveFile}.${file.name.split('.')[1]}`);
+                                    NodeID3tag.write(tags, filePath);
                                     res.send(claveFile);
                                 });
                         });
@@ -120,15 +138,28 @@ app.post('/file', async (req, res) => {
 
 app.get('/download/:id/:file', (req, res) => {
     const { id, file } = req.params;
+    const filePath = uploadPath(id, file);
 
-    res.download(`${__dirname}/../uploads/${id}.${file.split('.')[1]}`);
+    if (filePath === undefined) {
+        res.status(400).json('Archivo no válido');
+        return;
+    }
+
+    res.download(filePath);
 });
 
 app.get('/clean/:id/:file', (req, res) => {
     const { id, file } = req.params;
+    const filePath = uploadPath(id, file);
 
-    fs.unlink(`${__dirname}/../uploads/${id}.${file.split('.')[1]}`);
-    fs.unlink(`${__dirname}/../uploads/${id}.jpg`);
+    if (filePath === undefined) {
+        res.status(400).json('Archivo no válido');
+        return;
+    }
+
+    // Si el archivo ya no existe no pasa nada; sin el catch, el rechazo tumbaría el proceso.
+    fs.remove(filePath).catch(() => undefined);
+    fs.remove(path.join(UPLOADS_DIR, `${id}.jpg`)).catch(() => undefined);
     res.send('Directotio limpiado');
 });
 
