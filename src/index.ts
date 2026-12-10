@@ -68,70 +68,78 @@ app.get('/test', (_, res) => {
     res.send('App running')
 });
 
+// Los IDs de Spotify son de 22 caracteres en base 62.
+const SPOTIFY_ID_REGEX = /^[A-Za-z0-9]{22}$/;
+
 app.post('/file', async (req, res) => {
-    const track = req.body.track;
+    const trackId = req.body.track;
+    const file: any = req.files?.file;
 
-    if (!req.files || Object.keys(req.files).length === 0) {
-        res.json('No se subió un archivo');
-    } else {
+    if (file === undefined || Array.isArray(file)) {
+        res.status(400).json('No se subió un archivo');
+        return;
+    }
 
-        const file: any = req.files.file;
+    if (typeof trackId !== 'string' || !SPOTIFY_ID_REGEX.test(trackId)) {
+        res.status(400).json('El ID de la canción no es válido');
+        return;
+    }
 
-        const claveFile = uuidv4();
-        const filePath = uploadPath(claveFile, file.name);
+    const claveFile = uuidv4();
+    const filePath = uploadPath(claveFile, file.name);
 
-        if (filePath !== undefined && (file.mimetype === 'audio/mpeg' || file.mimetype === 'audio/mp4' || file.mimetype === 'audio/wave')) {
-            const coverPath = path.join(UPLOADS_DIR, `${claveFile}.jpg`);
-            await fs.ensureDir(UPLOADS_DIR);
-            await file.mv(filePath, (err: any) => {
-                if (err) {
-                    res.json(`No se pudo subir el archivo, ${err}`);
-                } else {
-                    getSpotifyToken().then(async (token) => {
-                        await axios.get(`https://api.spotify.com/v1/tracks/${track}`, {
-                            headers: {
-                                Authorization: `${token.token_type} ${token.access_token}`
-                            }
-                        })
-                        .then(response => {
-                            const track = response.data as ItemTrack;
-                            axios.get(`${track.album.images[0].url}`, {
-                                responseType: "text",
-                                responseEncoding: "base64",
-                            })
-                                .then(response => {
-                                    fs.writeFileSync(coverPath, response.data, { encoding: "base64" });
+    if (filePath === undefined || !(file.mimetype === 'audio/mpeg' || file.mimetype === 'audio/mp4' || file.mimetype === 'audio/wave')) {
+        res.status(400).json('El archivo no es soportado');
+        return;
+    }
 
-                                    let artists = '';
-                                    for (let index = 0; index < track.artists.length; index++) {
-                                        const element = track.artists[index];
-                                        artists += element.name;
-                                        if ((index + 1) < track.artists.length) {
-                                            artists += ', ';
-                                        }
-                                    }
-        
-                                    let tags = {
-                                        title: track.name,
-                                        artist: artists,
-                                        album: track.album.name,
-                                        APIC: coverPath,
-                                    }
-                                    NodeID3tag.create(tags);
-        
-                                    NodeID3tag.write(tags, filePath);
-                                    res.send(claveFile);
-                                });
-                        });
+    const coverPath = path.join(UPLOADS_DIR, `${claveFile}.jpg`);
 
-                    });
+    try {
+        await fs.ensureDir(UPLOADS_DIR);
+        await file.mv(filePath);
 
+        const token = await getSpotifyToken();
+        const { data: track } = await axios.get<ItemTrack>(`https://api.spotify.com/v1/tracks/${trackId}`, {
+            headers: {
+                Authorization: `${token.token_type} ${token.access_token}`
+            }
+        });
 
-                }
+        const tags: { [key: string]: string } = {
+            title: track.name,
+            artist: track.artists.map(artist => artist.name).join(', '),
+            album: track.album.name
+        };
+
+        // Algunas canciones no tienen portada: en ese caso se escriben solo los textos.
+        const cover = track.album.images[0];
+        if (cover !== undefined) {
+            const { data: image } = await axios.get(cover.url, {
+                responseType: "text",
+                responseEncoding: "base64",
             });
+            await fs.writeFile(coverPath, image, { encoding: "base64" });
+            tags.APIC = coverPath;
+        }
 
+        const result = NodeID3tag.write(tags, filePath);
+        if (result !== true) {
+            throw result;
+        }
+
+        res.send(claveFile);
+    } catch (error) {
+        console.error('No se pudo etiquetar el archivo:', axios.isAxiosError(error) ? error.message : error);
+        await fs.remove(filePath).catch(() => undefined);
+        await fs.remove(coverPath).catch(() => undefined);
+
+        if (axios.isAxiosError(error) && error.response?.status === 404) {
+            res.status(404).json('La canción no existe en Spotify');
+        } else if (axios.isAxiosError(error)) {
+            res.status(502).json('No se pudieron obtener los datos de Spotify');
         } else {
-            res.json('El archivo no es soportado');
+            res.status(500).json('No se pudo etiquetar el archivo');
         }
     }
 });
