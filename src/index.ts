@@ -17,8 +17,14 @@ const app = express();
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(fileUpload());
+// Orígenes que pueden llamar a la API, separados por coma. Por defecto, solo la demo.
+const CORS_ORIGIN = (process.env.CORS_ORIGIN || 'https://music-tag.netlify.app')
+    .split(',')
+    .map(origin => origin.trim())
+    .filter(origin => origin.length !== 0);
+
 app.use(cors({
-    origin: "https://music-tag.netlify.app"
+    origin: CORS_ORIGIN
 }));
 
 const getSpotifyToken = async (): Promise<AccessToken> => {
